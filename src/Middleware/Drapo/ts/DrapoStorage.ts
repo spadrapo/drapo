@@ -796,7 +796,8 @@ class DrapoStorage {
         else
             dataResponse = await this.Application.Server.GetJSON(url, verb, data, contentType, dataKey, headers, headersResponse);
         //Cache
-        await this.Application.CacheHandler.AppendCacheData(cacheKeys, sector, dataKey, dataResponse, isDelay);
+        if (!this.Application.Server.IsNetworkFailure(dataResponse))
+            await this.Application.CacheHandler.AppendCacheData(cacheKeys, sector, dataKey, dataResponse, isDelay);
         return (dataResponse);
     }
 

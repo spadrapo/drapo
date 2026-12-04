@@ -244,6 +244,13 @@ namespace WebDrapo.Controllers
             throw new Exception("SetFunctionPostDataItemError");
         }
 
+        //Closes the connection without a response, so the request fails on the network.
+        [HttpPost]
+        public void SetFunctionPostDataItemAbort([FromBody] DataVM data)
+        {
+            HttpContext.Abort();
+        }
+
         [HttpPost]
         public DataVM SetFunctionPostDataItemIncremental([FromBody] DataVM data, [FromQuery] long incremental)
         {
@@ -287,6 +294,25 @@ namespace WebDrapo.Controllers
         public List<DataVM> GetDataError()
         {
             throw new Exception("Error here");
+        }
+
+        //Closes the connection without a response, so the request fails on the network.
+        [HttpGet]
+        public void GetDataAbort()
+        {
+            HttpContext.Abort();
+        }
+
+        //Closes the connection without a response until GetCallCount has counted a call under the name.
+        [HttpGet]
+        public IEnumerable<KeyValueVO> GetDataAbortUntilCalled(string name)
+        {
+            if ((!_callCounts.TryGetValue(name, out int count)) || (count == 0))
+            {
+                HttpContext.Abort();
+                return (null);
+            }
+            return (Index());
         }
 
         [HttpGet]
