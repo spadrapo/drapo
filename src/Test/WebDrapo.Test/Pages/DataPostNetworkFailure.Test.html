@@ -1,0 +1,23 @@
+﻿<!DOCTYPE html><html><head>
+    <script src="/drapo.js"></script>
+    <title>Data Post Network Failure</title>
+</head>
+<body>
+    <span>Data Post Network Failure</span>
+    <div d-datakey="data" d-dataurlget="/Data/GetFunctionPostDataItem" d-dataurlset="/Data/SetFunctionPostDataItemAbort"></div>
+    <div d-datakey="errors" d-datatype="array"></div>
+    <div d-datakey="status" d-datatype="object" d-dataproperty-value="pending"></div>
+    <div>
+        <span>Name: </span><span d-model="{{data.Name}}">1</span>
+        <input type="button" value="Post" driverunittest="click" d-on-click="PostDataItem(data);UpdateDataField(status,value,posted)">
+    </div>
+    <br>
+    <span>Status: </span><span d-model="{{status.value}}">pending</span>
+    <br>
+    <span>Errors:</span>
+    <ul style="">
+        <li d-for="error in errors" style="display: none;">{{error.Type}} - {{error.Message}}</li>
+    <li>DataRequestNetwork - Network failure requesting data for :/Data/SetFunctionPostDataItemAbort</li></ul>
+
+
+</body></html>
