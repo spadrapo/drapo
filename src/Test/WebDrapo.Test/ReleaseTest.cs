@@ -414,6 +414,11 @@ namespace WebDrapo.Test
             ValidatePage("ConditionalComplex");
         }
         [TestCase]
+        public void ConditionalDataKeyMissingTest()
+        {
+            ValidatePage("ConditionalDataKeyMissing");
+        }
+        [TestCase]
         public void ConditionalSpaceTextTest()
         {
             ValidatePage("ConditionalSpaceText");

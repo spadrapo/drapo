@@ -1,0 +1,23 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+    <script src="/drapo.js"></script>
+    <title>Conditional Data Key Missing</title>
+</head>
+<body>
+    <span>Conditional Data Key Missing</span>
+    <div d-dataKey="items" d-dataType="array" d-dataValue='[{"code":"1"}]'></div>
+    <div d-dataKey="existing" d-dataType="object" d-dataProperty-code="1"></div>
+    <div d-dataKey="result" d-dataType="object" d-dataProperty-missing="waiting" d-dataProperty-existing="waiting" d-dataProperty-next="waiting"></div>
+    <div>
+        <div d-for="item in items">
+            <span d-if="{{missing.code}}">Missing</span>
+            <span d-if="{{existing.code}}">Existing</span>
+            <input type="button" value="Run" driverunittest="click" d-on-click="IF({{missing.code}},UpdateDataField(result,missing,true),UpdateDataField(result,missing,false));IF({{existing.code}},UpdateDataField(result,existing,true),UpdateDataField(result,existing,false));UpdateDataField(result,next,executed)" />
+        </div>
+        <span d-model="{{result.missing}}"></span>
+        <span d-model="{{result.existing}}"></span>
+        <span d-model="{{result.next}}"></span>
+    </div>
+</body>
+</html>
