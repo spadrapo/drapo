@@ -21,6 +21,9 @@ class DrapoSolver {
         const block: DrapoExpressionItem = this.Application.Parser.ParseExpression(expression);
         //Resolve
         const response: string = await this.ResolveConditionalExpressionBlock(sector, context, renderContext, executionContext, el, eljForTemplate, block, canBind);
+        //Unresolved: the same expression came back
+        if ((response === expression) && (this.Application.Parser.HasMustache(response)))
+            return (false);
         //Recursive
         if (this.Application.Parser.HasMustache(response))
             return (await this.ResolveConditional(response, el, sector, context, renderContext, eljForTemplate, executionContext, canBind));
