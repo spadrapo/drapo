@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <script src="/drapo.js"></script>
+    <title>Data Network Failure - Cache</title>
+</head>
+<body>
+    <span>Data Network Failure - Cache</span>
+    <div d-dataKey="reset" d-dataType="value" d-dataLoadType="startup" d-dataUrlGet="~/Data/GetCallCount?name=DataNetworkFailureCache&reset=true"></div>
+    <div d-dataKey="networkFailureCached" d-dataCacheKeys="datakey" d-dataUrlGet="~/Data/GetDataAbortUntilCalled?name=DataNetworkFailureCache"></div>
+    <div d-dataKey="restore" d-dataType="value" d-dataUrlGet="~/Data/GetCallCount?name=DataNetworkFailureCache"></div>
+    <div d-dataKey="status" d-dataType="object" d-dataProperty-calls="0"></div>
+    <div d-dataKey="errors" d-dataType="array"></div>
+    <br />
+    <span>Items:</span>
+    <ul>
+        <li d-for="item in networkFailureCached">{{item.Key}}</li>
+    </ul>
+    <br />
+    <span>Calls: </span><span d-model="{{status.calls}}"></span>
+    <br />
+    <span>Errors:</span>
+    <ul>
+        <li d-for="error in errors">{{error.Type}} - {{error.Message}}</li>
+    </ul>
+    <input type="button" value="Reload" driverunittest="click" d-on-click="UpdateDataField(status,calls,{{restore}});ReloadData(networkFailureCached)" />
+</body>
+</html>

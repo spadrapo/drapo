@@ -10,6 +10,7 @@ class DrapoServer {
     private _headerContainerIdKey: string = null;
     private _headerContainerIdValue: string = null;
     private _isInsideTimestamp: boolean = false;
+    private _dataNetworkFailures: WeakSet<any[]> = new WeakSet<any[]>();
 
     //Properties
     get Application(): DrapoApplication {
@@ -183,6 +184,8 @@ class DrapoServer {
                 return ([]);
             }
             return ([]);
+        } else if (response.Status == 0) {
+            return (await this.HandleNetworkFailure(url));
         }
         return ([]);
     }
@@ -258,8 +261,30 @@ class DrapoServer {
                 return ([]);
             }
             return ([]);
+        } else if (response.Status == 0) {
+            return (await this.HandleNetworkFailure(url));
         }
         return ([]);
+    }
+
+    private async HandleNetworkFailure(url: string): Promise<any[]> {
+        //Event On Error
+        this.HasBadRequest = true;
+        const onError: string = await this.Application.Config.GetOnError();
+        if (onError !== null) {
+            //Store the error
+            const storageErrors: string = await this.Application.Config.GetStorageErrors();
+            if (storageErrors !== null)
+                await this.Application.Storage.AddDataItem(storageErrors, null, null, this.Application.Storage.CreateErrorForStorage('DataRequestNetwork', 'Network failure requesting data for :' + url));
+            await this.Application.FunctionHandler.ResolveFunctionWithoutContext(null, null, onError, this.Application.FunctionHandler.CreateExecutionContext(false));
+        }
+        const data: any[] = [];
+        this._dataNetworkFailures.add(data);
+        return (data);
+    }
+
+    public IsNetworkFailure(data: any[]): boolean {
+        return (this._dataNetworkFailures.has(data));
     }
 
     private CreateFileObject(headers: [string, string][], body: Blob): any {
@@ -341,6 +366,13 @@ class DrapoServer {
                 xhr.onload = () => {
                     resolve(application.Server.CreateResponse(request, xhr));
                 };
+                //Network failure: the request ends without a response and its status is 0
+                const onNetworkFailure = (): void => {
+                    resolve(application.Server.CreateResponse(request, xhr));
+                };
+                xhr.onerror = onNetworkFailure;
+                xhr.onabort = onNetworkFailure;
+                xhr.ontimeout = onNetworkFailure;
                 xhr.open(request.Verb, request.Url, true);
                 if (request.Headers != null) {
                     for (let i: number = 0; i < request.Headers.length; i++) {

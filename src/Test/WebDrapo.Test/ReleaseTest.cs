@@ -984,6 +984,16 @@ namespace WebDrapo.Test
             ValidatePage("DataMappingSubscribe");
         }
         [TestCase]
+        public void DataNetworkFailureTest()
+        {
+            ValidatePage("DataNetworkFailure");
+        }
+        [TestCase]
+        public void DataNetworkFailureCacheTest()
+        {
+            ValidatePage("DataNetworkFailureCache");
+        }
+        [TestCase]
         public void DataOnAfterLoadTest()
         {
             ValidatePage("DataOnAfterLoad");
@@ -1057,6 +1067,11 @@ namespace WebDrapo.Test
         public void DataPostGetMustacheTest()
         {
             ValidatePage("DataPostGetMustache");
+        }
+        [TestCase]
+        public void DataPostNetworkFailureTest()
+        {
+            ValidatePage("DataPostNetworkFailure");
         }
         [TestCase]
         public void DataQueryAggregationFunctionTest()
@@ -2052,6 +2067,11 @@ namespace WebDrapo.Test
         public void SectorImpersonateTest()
         {
             ValidatePage("SectorImpersonate");
+        }
+        [TestCase]
+        public void SectorNetworkFailureTest()
+        {
+            ValidatePage("SectorNetworkFailure");
         }
         [TestCase]
         public void SectorSubMenuIconsTest()
