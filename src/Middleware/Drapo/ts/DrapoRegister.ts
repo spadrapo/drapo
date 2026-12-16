@@ -147,7 +147,7 @@
         return (null);
     }
 
-    private async WaitForFunction(functionName: string, retry: number = 1000, interval: number = 1000) : Promise<void>
+    private async WaitForFunction(functionName: string, retry: number = 20000, interval: number = 50) : Promise<void>
     {
         for (let i: number = 0; i < retry; i++) {
             const functionReference: any = (window as any)[functionName];
