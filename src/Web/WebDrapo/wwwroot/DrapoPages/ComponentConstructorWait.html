@@ -1,0 +1,28 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+    <script src="/drapo.js"></script>
+    <script>
+        async function createInstance() {
+            var register = drapo.Register;
+            await register.ActivateComponent('d-increment');
+            var start = performance.now();
+            await register.CreateInstanceComponent('d-increment', document.getElementById('incrementHost'));
+            var elapsed = performance.now() - start;
+            document.getElementById('constructed').textContent = (window.incrementConstructor != null);
+            document.getElementById('constructedQuickly').textContent = (elapsed < 500);
+        }
+    </script>
+    <title>Component - Constructor Wait</title>
+</head>
+<body>
+    <span>Component - Constructor Wait</span>
+    <br />
+    <span>Constructor loaded: </span><span id="constructed"></span>
+    <br />
+    <span>Instance created in less than 500 ms after activation: </span><span id="constructedQuickly"></span>
+    <br />
+    <div id="incrementHost" dc-dataKey="incrementData"></div>
+    <input type="button" driverunittest="click" value="Create" onclick="createInstance()" />
+</body>
+</html>

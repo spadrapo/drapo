@@ -274,6 +274,11 @@ namespace WebDrapo.Test
             ValidatePage("ComponentActivationConcurrent");
         }
         [TestCase]
+        public void ComponentConstructorWaitTest()
+        {
+            ValidatePage("ComponentConstructorWait");
+        }
+        [TestCase]
         public void ComponentContentTest()
         {
             ValidatePage("ComponentContent");
