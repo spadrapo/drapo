@@ -1,6 +1,7 @@
 ﻿using Newtonsoft.Json;
 using StackExchange.Redis;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
@@ -29,8 +30,9 @@ namespace Sysphera.Middleware.Drapo.Pipe
         private const string HashSetIfExistsScript = "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then redis.call('HSET', KEYS[1], ARGV[1], ARGV[2]) return 1 end return 0";
 
         private readonly ConnectionMultiplexer _connection = null;
-        private readonly string _containerId = Environment.MachineName;
-        private readonly DateTime _started = DateTime.Now;
+        // The connections this process created and has not removed. They are alive by definition, even before the SignalR
+        // backplane subscription Check looks for is visible (the startup Check runs in the background).
+        private readonly ConcurrentDictionary<string, bool> _created = new ConcurrentDictionary<string, bool>();
 
         /// <summary>
         /// The startup cleanup (legacy keys of gone containers, then Check). It runs in the background so that resolving the
@@ -74,14 +76,24 @@ namespace Sysphera.Middleware.Drapo.Pipe
         {
             IDatabase database = _connection.GetDatabase();
             DrapoConnection connection = new DrapoConnection(connectionId, domain, containerId);
-            database.SetAdd(DomainsKey, domain ?? string.Empty);
-            database.HashSet(CreateDomainKey(domain), connectionId, Serialize(connection));
+            _created[connectionId] = true;
+            try
+            {
+                database.SetAdd(DomainsKey, domain ?? string.Empty);
+                database.HashSet(CreateDomainKey(domain), connectionId, Serialize(connection));
+            }
+            catch
+            {
+                _created.TryRemove(connectionId, out _);
+                throw;
+            }
         }
 
         public bool Remove(string domain, string connectionId)
         {
             IDatabase database = _connection.GetDatabase();
             bool removed = database.HashDelete(CreateDomainKey(domain), connectionId);
+            _created.TryRemove(connectionId, out _);
             bool removedLegacy = database.KeyDelete(CreateLegacyConnectionKey(domain, connectionId));
             return (removed || removedLegacy);
         }
@@ -149,8 +161,17 @@ namespace Sysphera.Middleware.Drapo.Pipe
             IDatabase database = _connection.GetDatabase();
             DrapoConnection connection = new DrapoConnection(connectionId, domain, containerId);
             // The domain is indexed first, so a failure never leaves a connection that Check cannot find.
-            await database.SetAddAsync(DomainsKey, domain ?? string.Empty);
-            await database.HashSetAsync(CreateDomainKey(domain), connectionId, Serialize(connection));
+            _created[connectionId] = true;
+            try
+            {
+                await database.SetAddAsync(DomainsKey, domain ?? string.Empty);
+                await database.HashSetAsync(CreateDomainKey(domain), connectionId, Serialize(connection));
+            }
+            catch
+            {
+                _created.TryRemove(connectionId, out _);
+                throw;
+            }
         }
 
         public async Task<bool> RemoveAsync(string domain, string connectionId)
@@ -159,6 +180,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
             Task<bool> removed = database.HashDeleteAsync(CreateDomainKey(domain), connectionId);
             Task<bool> removedLegacy = database.KeyDeleteAsync(CreateLegacyConnectionKey(domain, connectionId));
             await Task.WhenAll(removed, removedLegacy);
+            _created.TryRemove(connectionId, out _);
             return (removed.Result || removedLegacy.Result);
         }
 
@@ -247,21 +269,20 @@ namespace Sysphera.Middleware.Drapo.Pipe
         }
 
         /// <summary>
-        /// Whether the container that holds a connection is still running. A connection of this container is alive when this
-        /// process created it: that needs no Redis call, holds before the SignalR backplane subscription is visible (the startup
-        /// Check runs in the background), and still drops what a previous process on the same machine left behind.
+        /// Whether the container that holds a connection is still running: a connection this process created is, without a Redis
+        /// call; for any other the container must still have a pub/sub subscription.
         /// </summary>
         private bool IsAlive(DrapoConnection connection, Dictionary<string, bool> containers)
         {
-            if (connection.ContainerId == _containerId)
-                return (connection.Start >= _started);
+            if ((connection.ConnectionId != null) && (_created.ContainsKey(connection.ConnectionId)))
+                return (true);
             return (this.IsContainerConnected(connection.ContainerId, containers));
         }
 
         private async Task<bool> IsAliveAsync(DrapoConnection connection, Dictionary<string, bool> containers)
         {
-            if (connection.ContainerId == _containerId)
-                return (connection.Start >= _started);
+            if ((connection.ConnectionId != null) && (_created.ContainsKey(connection.ConnectionId)))
+                return (true);
             return (await this.IsContainerConnectedAsync(connection.ContainerId, containers));
         }
 

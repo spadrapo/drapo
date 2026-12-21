@@ -194,7 +194,8 @@ namespace WebDrapo.Test
             string domain = CreateDomain("acme");
             string containerGone = "container-gone-" + Guid.NewGuid().ToString("N");
             manager.Create(domain, "connection1", null);
-            manager.Create(domain, "connection2", containerGone);
+            // Created by another container (another manager), which is gone.
+            CreateRedisManager().Create(domain, "connection2", containerGone);
             manager.Create(domain + "2", "connection3", null);
             Assert.That(manager.Get(domain, "connection1").ConnectionId, Is.EqualTo("connection1"));
             Assert.That(manager.Count(domain), Is.EqualTo(2));
@@ -267,18 +268,19 @@ namespace WebDrapo.Test
             try
             {
                 await manager.CreateAsync(domain, "connection1", containerAlive);
-                await manager.CreateAsync(domain, "connection2", containerGone);
+                // Created by another container (another manager), which is gone.
+                await CreateRedisManager().CreateAsync(domain, "connection2", containerGone);
                 await manager.CreateAsync(domain, "connection3", null);
                 Assert.That(await manager.CheckAsync(), Is.True);
                 Assert.That((await manager.GetAllAsync(domain)).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1", "connection3" }));
                 Assert.That(manager.Check(), Is.False);
-                // A connection this process created on this container is kept even without a subscription that names it,
-                // and one that a previous process on the same machine left behind is dropped.
-                await manager.CreateAsync(domain, "connection4", Environment.MachineName);
-                Newtonsoft.Json.Linq.JObject previous = Newtonsoft.Json.Linq.JObject.FromObject(new DrapoConnection("connection5", domain, Environment.MachineName));
-                previous["Start"] = DateTime.Now.AddDays(-1);
-                await database.HashSetAsync("drapo_connections:" + domain, "connection5", previous.ToString(Formatting.None));
+                // A connection this process created is kept even before a subscription names its container (the startup Check
+                // runs in the background), and one this process did not create is checked by its container's subscription.
+                string containerPending = "container-pending-" + Guid.NewGuid().ToString("N");
+                await manager.CreateAsync(domain, "connection4", containerPending);
+                await database.HashSetAsync("drapo_connections:" + domain, "connection5", JsonConvert.SerializeObject(new DrapoConnection("connection5", domain, containerPending)));
                 Assert.That(await manager.CheckAsync(), Is.True);
+                Assert.That(manager.Check(), Is.False);
                 Assert.That(await manager.GetAsync(domain, "connection4"), Is.Not.Null);
                 Assert.That(await manager.GetAsync(domain, "connection5"), Is.Null);
             }
