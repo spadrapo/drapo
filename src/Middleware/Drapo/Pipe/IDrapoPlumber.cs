@@ -13,5 +13,9 @@ namespace Sysphera.Middleware.Drapo.Pipe
         Task<List<DrapoConnection>> GetConnections();
         Task<List<DrapoConnection>> GetIdentityConnections(long identity);
         bool CheckConnections();
+        Task<bool> CheckConnectionsAsync()
+        {
+            return (Task.FromResult(this.CheckConnections()));
+        }
     }
 }

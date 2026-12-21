@@ -26,21 +26,21 @@ namespace Sysphera.Middleware.Drapo.Pipe
 
         public async Task<bool> Send(DrapoPipeMessage message, DrapoPipeAudienceType recipient, string connectionId = null)
         {
-            IClientProxy proxy = this.GetRecipients(recipient, connectionId);
+            IClientProxy proxy = await this.GetRecipientsAsync(recipient, connectionId);
             if (proxy == null)
-                return (await Task.FromResult<bool>(false));
+                return (false);
             await proxy.SendAsync(this._options.Config.PipeActionNotify, message);
-            return (await Task.FromResult<bool>(true));
+            return (true);
         }
 
-        private IClientProxy GetRecipients(DrapoPipeAudienceType recipient, string recipientConnectionId)
+        private async Task<IClientProxy> GetRecipientsAsync(DrapoPipeAudienceType recipient, string recipientConnectionId)
         {
             if (recipient == DrapoPipeAudienceType.Connection)
                 return (this._hub.Clients.Client(recipientConnectionId));
             string connectionId = this._requestReader.GetPipeHeaderConnectionId();
             if (string.IsNullOrEmpty(connectionId))
                 return (null);
-            DrapoConnection connection = _connectionManager.Get(_requestReader.GetDomain() ?? string.Empty, connectionId);
+            DrapoConnection connection = await _connectionManager.GetAsync(_requestReader.GetDomain() ?? string.Empty, connectionId);
             if (connection == null)
                 return (null);
             if (recipient == DrapoPipeAudienceType.Others)
@@ -54,7 +54,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
 
         public async Task<long> Count()
         {
-            return (await Task.FromResult<long>(_connectionManager.Count(_requestReader.GetDomain() ?? string.Empty)));
+            return (await _connectionManager.CountAsync(_requestReader.GetDomain() ?? string.Empty));
         }
 
         public async Task<bool> Identify(long identity)
@@ -62,14 +62,12 @@ namespace Sysphera.Middleware.Drapo.Pipe
             string connectionId = this._requestReader.GetPipeHeaderConnectionId();
             if (string.IsNullOrEmpty(connectionId))
                 return (false);
-            bool updated = _connectionManager.Identify(_requestReader.GetDomain() ?? string.Empty, connectionId, identity);
-            return (await Task.FromResult<bool>(updated));
+            return (await _connectionManager.IdentifyAsync(_requestReader.GetDomain() ?? string.Empty, connectionId, identity));
         }
 
         public async Task<List<DrapoConnection>> GetConnections()
         {
-            List<DrapoConnection> connections = _connectionManager.GetAll(_requestReader.GetDomain() ?? string.Empty);
-            return (await Task.FromResult<List<DrapoConnection>>(connections));
+            return (await _connectionManager.GetAllAsync(_requestReader.GetDomain() ?? string.Empty));
         }
 
         public async Task<List<DrapoConnection>> GetIdentityConnections(long identity)
@@ -88,6 +86,11 @@ namespace Sysphera.Middleware.Drapo.Pipe
         public bool CheckConnections()
         {
             return (_connectionManager.Check());
+        }
+
+        public async Task<bool> CheckConnectionsAsync()
+        {
+            return (await _connectionManager.CheckAsync());
         }
     }
 }
