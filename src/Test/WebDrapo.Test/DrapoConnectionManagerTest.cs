@@ -148,9 +148,13 @@ namespace WebDrapo.Test
         {
             DrapoConnectionManagerRedis manager = CreateRedisManager();
             string domain = CreateDomain("acme");
+            DateTime before = DateTime.Now;
             await manager.CreateAsync(domain, "connection1", null);
+            await Task.Delay(50);
             DrapoConnection connection = await manager.GetAsync(domain, "connection1");
             Assert.That(connection.ConnectionId, Is.EqualTo("connection1"));
+            // Start is the creation time, not the time it was read back.
+            Assert.That(connection.Start, Is.InRange(before, before.AddMilliseconds(40)));
             Assert.That(connection.Domain, Is.EqualTo(domain));
             Assert.That(manager.Get(domain, "connection1"), Is.Not.Null);
             Assert.That(await manager.GetAsync(domain + "2", "connection1"), Is.Null);
@@ -253,6 +257,7 @@ namespace WebDrapo.Test
         public async Task RedisCheckTest()
         {
             DrapoConnectionManagerRedis manager = CreateRedisManager();
+            IDatabase database = GetDatabase();
             string domain = CreateDomain("acme");
             string containerAlive = "container-alive-" + Guid.NewGuid().ToString("N");
             string containerGone = "container-gone-" + Guid.NewGuid().ToString("N");
@@ -267,10 +272,15 @@ namespace WebDrapo.Test
                 Assert.That(await manager.CheckAsync(), Is.True);
                 Assert.That((await manager.GetAllAsync(domain)).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1", "connection3" }));
                 Assert.That(manager.Check(), Is.False);
-                // A connection of this container is kept even without a subscription that names it.
+                // A connection this process created on this container is kept even without a subscription that names it,
+                // and one that a previous process on the same machine left behind is dropped.
                 await manager.CreateAsync(domain, "connection4", Environment.MachineName);
-                Assert.That(await manager.CheckAsync(), Is.False);
+                Newtonsoft.Json.Linq.JObject previous = Newtonsoft.Json.Linq.JObject.FromObject(new DrapoConnection("connection5", domain, Environment.MachineName));
+                previous["Start"] = DateTime.Now.AddDays(-1);
+                await database.HashSetAsync("drapo_connections:" + domain, "connection5", previous.ToString(Formatting.None));
+                Assert.That(await manager.CheckAsync(), Is.True);
                 Assert.That(await manager.GetAsync(domain, "connection4"), Is.Not.Null);
+                Assert.That(await manager.GetAsync(domain, "connection5"), Is.Null);
             }
             finally
             {

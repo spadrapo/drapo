@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Newtonsoft.Json;
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -8,6 +9,8 @@ namespace Sysphera.Middleware.Drapo.Pipe
     {
         public string ConnectionId { private set; get; }
         public string Domain { private set; get; }
+        // Read back from Redis too (the setter is private), so a connection keeps the time it was created at.
+        [JsonProperty]
         public DateTime Start { private set;  get; }
         public long Identity { set; get; }
         public string ContainerId { set; get; }

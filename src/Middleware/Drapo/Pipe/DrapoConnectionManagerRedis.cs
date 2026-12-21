@@ -29,6 +29,8 @@ namespace Sysphera.Middleware.Drapo.Pipe
         private const string HashSetIfExistsScript = "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then redis.call('HSET', KEYS[1], ARGV[1], ARGV[2]) return 1 end return 0";
 
         private readonly ConnectionMultiplexer _connection = null;
+        private readonly string _containerId = Environment.MachineName;
+        private readonly DateTime _started = DateTime.Now;
 
         /// <summary>
         /// The startup cleanup (legacy keys of gone containers, then Check). It runs in the background so that resolving the
@@ -131,7 +133,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
                 foreach (HashEntry entry in database.HashGetAll(domainKey))
                 {
                     DrapoConnection connection = Deserialize(entry.Value);
-                    if ((connection == null) || (!this.IsContainerConnected(connection.ContainerId, containers)))
+                    if ((connection == null) || (!this.IsAlive(connection, containers)))
                         stale.Add(entry.Name);
                 }
                 if ((stale.Count > 0) && (database.HashDelete(domainKey, stale.ToArray()) > 0))
@@ -209,7 +211,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
                 foreach (HashEntry entry in await database.HashGetAllAsync(domainKey))
                 {
                     DrapoConnection connection = Deserialize(entry.Value);
-                    if ((connection == null) || (!await this.IsContainerConnectedAsync(connection.ContainerId, containers)))
+                    if ((connection == null) || (!await this.IsAliveAsync(connection, containers)))
                         stale.Add(entry.Name);
                 }
                 if ((stale.Count > 0) && (await database.HashDeleteAsync(domainKey, stale.ToArray()) > 0))
@@ -237,18 +239,36 @@ namespace Sysphera.Middleware.Drapo.Pipe
                 foreach (RedisKey key in server.Keys(database.Database, LegacyConnectionKeyPrefix + "*"))
                 {
                     DrapoConnection connection = Deserialize(await database.StringGetAsync(key));
-                    if ((connection != null) && (await this.IsContainerConnectedAsync(connection.ContainerId, containers)))
+                    if ((connection != null) && (await this.IsAliveAsync(connection, containers)))
                         continue;
                     await database.KeyDeleteAsync(key);
                 }
             }
         }
 
+        /// <summary>
+        /// Whether the container that holds a connection is still running. A connection of this container is alive when this
+        /// process created it: that needs no Redis call, holds before the SignalR backplane subscription is visible (the startup
+        /// Check runs in the background), and still drops what a previous process on the same machine left behind.
+        /// </summary>
+        private bool IsAlive(DrapoConnection connection, Dictionary<string, bool> containers)
+        {
+            if (connection.ContainerId == _containerId)
+                return (connection.Start >= _started);
+            return (this.IsContainerConnected(connection.ContainerId, containers));
+        }
+
+        private async Task<bool> IsAliveAsync(DrapoConnection connection, Dictionary<string, bool> containers)
+        {
+            if (connection.ContainerId == _containerId)
+                return (connection.Start >= _started);
+            return (await this.IsContainerConnectedAsync(connection.ContainerId, containers));
+        }
+
         private bool IsContainerConnected(string containerId, Dictionary<string, bool> containers)
         {
-            // A connection without a container cannot be checked, so it is kept. This container is alive by definition,
-            // even before the SignalR backplane subscription it is checked by is visible (the startup Check runs in the background).
-            if ((string.IsNullOrEmpty(containerId)) || (containerId == Environment.MachineName))
+            // A connection without a container cannot be checked, so it is kept.
+            if (string.IsNullOrEmpty(containerId))
                 return (true);
             if (containers.TryGetValue(containerId, out bool connected))
                 return (connected);
@@ -281,9 +301,8 @@ namespace Sysphera.Middleware.Drapo.Pipe
 
         private async Task<bool> IsContainerConnectedAsync(string containerId, Dictionary<string, bool> containers)
         {
-            // A connection without a container cannot be checked, so it is kept. This container is alive by definition,
-            // even before the SignalR backplane subscription it is checked by is visible (the startup Check runs in the background).
-            if ((string.IsNullOrEmpty(containerId)) || (containerId == Environment.MachineName))
+            // A connection without a container cannot be checked, so it is kept.
+            if (string.IsNullOrEmpty(containerId))
                 return (true);
             if (containers.TryGetValue(containerId, out bool connected))
                 return (connected);
