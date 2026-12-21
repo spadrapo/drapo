@@ -12,8 +12,9 @@ namespace WebDrapo.Test
 {
     /// <summary>
     /// Verifies the pipe connection managers. Runs in process; it does not need a WebDrapo instance.
-    /// The Redis tests use the server named by the DRAPO_TEST_REDIS environment variable (default localhost:6379)
-    /// and are ignored when no Redis answers there.
+    /// The Redis tests run only when the DRAPO_TEST_REDIS environment variable names a disposable Redis (for example
+    /// localhost:6379), and are ignored otherwise: they clean up every Drapo connection in that database and read the
+    /// server-wide command statistics.
     /// </summary>
     [TestFixture]
     public class DrapoConnectionManagerTest
@@ -25,12 +26,14 @@ namespace WebDrapo.Test
         private static string GetRedisConfiguration()
         {
             string configuration = Environment.GetEnvironmentVariable("DRAPO_TEST_REDIS");
-            return (string.IsNullOrEmpty(configuration) ? "localhost:6379" : configuration);
+            return (configuration);
         }
 
         [OneTimeSetUp]
         public void ConnectRedis()
         {
+            if (string.IsNullOrEmpty(GetRedisConfiguration()))
+                return;
             try
             {
                 _redis = ConnectionMultiplexer.Connect(GetRedisConfiguration() + ",abortConnect=false,connectTimeout=1000,allowAdmin=true");
@@ -53,10 +56,13 @@ namespace WebDrapo.Test
             if ((_redis == null) || (!_redis.IsConnected))
                 return;
             IDatabase database = _redis.GetDatabase();
+            IServer server = _redis.GetServer(_redis.GetEndPoints()[0]);
             foreach (string domain in _domains)
             {
                 database.KeyDelete("drapo_connections:" + domain);
                 database.SetRemove("drapo_connections_domains", domain);
+                foreach (RedisKey key in server.Keys(database.Database, "drapo_connection_" + domain + "_*"))
+                    database.KeyDelete(key);
             }
             _domains.Clear();
         }
@@ -64,7 +70,7 @@ namespace WebDrapo.Test
         private IDatabase GetDatabase()
         {
             if ((_redis == null) || (!_redis.IsConnected))
-                Assert.Ignore("No Redis at " + GetRedisConfiguration() + "; set DRAPO_TEST_REDIS to run the Redis connection manager tests.");
+                Assert.Ignore("No Redis answered; set DRAPO_TEST_REDIS to a disposable Redis to run the Redis connection manager tests.");
             return (_redis.GetDatabase());
         }
 
@@ -179,8 +185,12 @@ namespace WebDrapo.Test
             await manager.CreateAsync(domain, "connection1", null);
             Assert.That(await manager.IdentifyAsync(domain, "connection1", 42), Is.True);
             Assert.That((await manager.GetAsync(domain, "connection1")).Identity, Is.EqualTo(42));
+            // Only the hash is written; the earlier layout is read, never written, by an upgraded container.
+            IDatabase database = GetDatabase();
+            Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.False);
             Assert.That((await manager.GetAllAsync(domain)).Single().Identity, Is.EqualTo(42));
             await manager.RemoveAsync(domain, "connection1");
+            Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.False);
             Assert.That(await manager.IdentifyAsync(domain, "connection1", 43), Is.False);
             Assert.That(await manager.GetAsync(domain, "connection1"), Is.Null);
         }
@@ -282,6 +292,14 @@ namespace WebDrapo.Test
                 Assert.That(await manager.CheckAsync(), Is.True);
                 Assert.That(manager.Check(), Is.False);
                 Assert.That(await manager.GetAsync(domain, "connection4"), Is.Not.Null);
+                // Removing the same connection id in another domain does not drop this one.
+                Assert.That(await manager.RemoveAsync(domain + "2", "connection4"), Is.False);
+                Assert.That(await manager.CheckAsync(), Is.False);
+                Assert.That(await manager.GetAsync(domain, "connection4"), Is.Not.Null);
+                // A value that is not a connection is removed instead of failing Check.
+                await database.HashSetAsync("drapo_connections:" + domain, "connection6", "not json");
+                Assert.That(await manager.CheckAsync(), Is.True);
+                Assert.That((await manager.GetAllAsync(domain)).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1", "connection3", "connection4" }));
                 Assert.That(await manager.GetAsync(domain, "connection5"), Is.Null);
             }
             finally
@@ -322,6 +340,13 @@ namespace WebDrapo.Test
                 Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection2"), Is.False);
                 Assert.That(await manager.RemoveAsync(domain, "connection1"), Is.True);
                 Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.False);
+                // A legacy key is ambiguous (domain + '_' + id): a record that names another domain or id is not used.
+                await database.StringSetAsync($"drapo_connection_{domain}_east_connection7", JsonConvert.SerializeObject(new DrapoConnection("connection7", domain + "_east", containerAlive)));
+                Assert.That(await manager.GetAsync(domain, "east_connection7"), Is.Null);
+                Assert.That(await manager.IdentifyAsync(domain, "east_connection7", 7), Is.False);
+                Assert.That(await manager.RemoveAsync(domain, "east_connection7"), Is.False);
+                Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_east_connection7"), Is.True);
+                await database.KeyDeleteAsync($"drapo_connection_{domain}_east_connection7");
                 // Remove deletes a legacy key too.
                 await database.StringSetAsync($"drapo_connection_{domain}_connection4", JsonConvert.SerializeObject(new DrapoConnection("connection4", domain, containerAlive)));
                 Assert.That(await manager.RemoveAsync(domain, "connection4"), Is.True);
