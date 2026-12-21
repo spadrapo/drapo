@@ -134,20 +134,26 @@ namespace Sysphera.Middleware.Drapo.Pipe
         public bool Check()
         {
             bool updated = false;
-            Dictionary<string, bool> containers = new Dictionary<string, bool>();
             IDatabase database = _connection.GetDatabase();
+            // Every hash is read before any container is asked about, so a container found gone is gone for every record read
+            // (one PUBSUB CHANNELS per container), and a container that restarts during the check only adds records not read here.
+            List<KeyValuePair<RedisKey, HashEntry[]>> domains = new List<KeyValuePair<RedisKey, HashEntry[]>>();
             foreach (RedisValue domain in database.SetMembers(DomainsKey))
             {
                 RedisKey domainKey = CreateDomainKey(domain);
+                domains.Add(new KeyValuePair<RedisKey, HashEntry[]>(domainKey, database.HashGetAll(domainKey)));
+            }
+            Dictionary<string, bool> containers = new Dictionary<string, bool>();
+            foreach (KeyValuePair<RedisKey, HashEntry[]> domain in domains)
+            {
                 List<RedisValue> stale = new List<RedisValue>();
-                ForgetGoneContainers(containers);
-                foreach (HashEntry entry in database.HashGetAll(domainKey))
+                foreach (HashEntry entry in domain.Value)
                 {
                     DrapoConnection connection = Deserialize(entry.Value);
                     if ((connection == null) || (!this.IsAlive(connection, containers)))
                         stale.Add(entry.Name);
                 }
-                if ((stale.Count > 0) && (database.HashDelete(domainKey, stale.ToArray()) > 0))
+                if ((stale.Count > 0) && (database.HashDelete(domain.Key, stale.ToArray()) > 0))
                     updated = true;
             }
             return (updated);
@@ -221,20 +227,25 @@ namespace Sysphera.Middleware.Drapo.Pipe
         public async Task<bool> CheckAsync()
         {
             bool updated = false;
-            Dictionary<string, bool> containers = new Dictionary<string, bool>();
             IDatabase database = _connection.GetDatabase();
+            // Every hash is read before any container is asked about: see Check.
+            List<KeyValuePair<RedisKey, HashEntry[]>> domains = new List<KeyValuePair<RedisKey, HashEntry[]>>();
             foreach (RedisValue domain in await database.SetMembersAsync(DomainsKey))
             {
                 RedisKey domainKey = CreateDomainKey(domain);
+                domains.Add(new KeyValuePair<RedisKey, HashEntry[]>(domainKey, await database.HashGetAllAsync(domainKey)));
+            }
+            Dictionary<string, bool> containers = new Dictionary<string, bool>();
+            foreach (KeyValuePair<RedisKey, HashEntry[]> domain in domains)
+            {
                 List<RedisValue> stale = new List<RedisValue>();
-                ForgetGoneContainers(containers);
-                foreach (HashEntry entry in await database.HashGetAllAsync(domainKey))
+                foreach (HashEntry entry in domain.Value)
                 {
                     DrapoConnection connection = Deserialize(entry.Value);
                     if ((connection == null) || (!await this.IsAliveAsync(connection, containers)))
                         stale.Add(entry.Name);
                 }
-                if ((stale.Count > 0) && (await database.HashDeleteAsync(domainKey, stale.ToArray()) > 0))
+                if ((stale.Count > 0) && (await database.HashDeleteAsync(domain.Key, stale.ToArray()) > 0))
                     updated = true;
             }
             return (updated);
@@ -257,22 +268,6 @@ namespace Sysphera.Middleware.Drapo.Pipe
             if ((connection.ConnectionId != null) && (_created.ContainsKey(CreateOwnedKey(connection.Domain, connection.ConnectionId))))
                 return (true);
             return (await this.IsContainerConnectedAsync(connection.ContainerId, containers));
-        }
-
-        /// <summary>
-        /// A container found gone is trusted only for the records read with it (one domain hash): it may
-        /// restart and subscribe while the check runs, so records read later ask again. A live one stays remembered.
-        /// </summary>
-        private static void ForgetGoneContainers(Dictionary<string, bool> containers)
-        {
-            List<string> gone = new List<string>();
-            foreach (KeyValuePair<string, bool> container in containers)
-            {
-                if (!container.Value)
-                    gone.Add(container.Key);
-            }
-            foreach (string containerId in gone)
-                containers.Remove(containerId);
         }
 
         private bool IsContainerConnected(string containerId, Dictionary<string, bool> containers)

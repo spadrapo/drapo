@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using NUnit.Framework;
 using StackExchange.Redis;
 using Sysphera.Middleware.Drapo;
@@ -185,7 +185,7 @@ namespace WebDrapo.Test
             await manager.CreateAsync(domain, "connection1", null);
             Assert.That(await manager.IdentifyAsync(domain, "connection1", 42), Is.True);
             Assert.That((await manager.GetAsync(domain, "connection1")).Identity, Is.EqualTo(42));
-            // Only the hash is written; the earlier layout is read, never written, by an upgraded container.
+            // Only the hash is written, never a key of the earlier layout.
             IDatabase database = GetDatabase();
             Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.False);
             Assert.That((await manager.GetAllAsync(domain)).Single().Identity, Is.EqualTo(42));
