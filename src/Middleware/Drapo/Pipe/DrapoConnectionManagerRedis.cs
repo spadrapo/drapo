@@ -179,6 +179,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
             {
                 RedisKey domainKey = CreateDomainKey(domain);
                 List<RedisValue> stale = new List<RedisValue>();
+                ForgetGoneContainers(containers);
                 foreach (HashEntry entry in database.HashGetAll(domainKey))
                 {
                     DrapoConnection connection = Deserialize(entry.Value);
@@ -284,6 +285,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
             {
                 RedisKey domainKey = CreateDomainKey(domain);
                 List<RedisValue> stale = new List<RedisValue>();
+                ForgetGoneContainers(containers);
                 foreach (HashEntry entry in await database.HashGetAllAsync(domainKey))
                 {
                     DrapoConnection connection = Deserialize(entry.Value);
@@ -314,10 +316,15 @@ namespace Sysphera.Middleware.Drapo.Pipe
                     continue;
                 foreach (RedisKey key in server.Keys(database.Database, LegacyConnectionKeyPrefix + "*"))
                 {
-                    DrapoConnection connection = Deserialize(await database.StringGetAsync(key));
+                    RedisValue data = await database.StringGetAsync(key);
+                    if (data.IsNull)
+                        continue;
+                    ForgetGoneContainers(containers);
+                    DrapoConnection connection = Deserialize(data);
                     if ((connection != null) && (await this.IsAliveAsync(connection, containers)))
                         continue;
-                    await database.KeyDeleteAsync(key);
+                    // Only if unchanged, so a record an older container wrote in between is kept.
+                    await database.ScriptEvaluateAsync(LegacyDeleteIfUnchangedScript, new RedisKey[] { key }, new RedisValue[] { data });
                 }
             }
         }
@@ -338,6 +345,22 @@ namespace Sysphera.Middleware.Drapo.Pipe
             if ((connection.ConnectionId != null) && (_created.ContainsKey(CreateOwnedKey(connection.Domain, connection.ConnectionId))))
                 return (true);
             return (await this.IsContainerConnectedAsync(connection.ContainerId, containers));
+        }
+
+        /// <summary>
+        /// A container found gone is trusted only for the records read with it (one domain hash, or one legacy key): it may
+        /// restart and subscribe while the check runs, so records read later ask again. A live one stays remembered.
+        /// </summary>
+        private static void ForgetGoneContainers(Dictionary<string, bool> containers)
+        {
+            List<string> gone = new List<string>();
+            foreach (KeyValuePair<string, bool> container in containers)
+            {
+                if (!container.Value)
+                    gone.Add(container.Key);
+            }
+            foreach (string containerId in gone)
+                containers.Remove(containerId);
         }
 
         private bool IsContainerConnected(string containerId, Dictionary<string, bool> containers)

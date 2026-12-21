@@ -52,8 +52,24 @@ namespace Sysphera.Middleware.Drapo.Pipe
             string domain = this.GetDomain() ?? string.Empty;
             string containerId = GetContainerId();
             await _connectionManager.CreateAsync(domain, connectionId, containerId);
-            await Groups.AddToGroupAsync(connectionId, domain);
-            await base.OnConnectedAsync();
+            try
+            {
+                await Groups.AddToGroupAsync(connectionId, domain);
+                await base.OnConnectedAsync();
+            }
+            catch
+            {
+                // SignalR does not call OnDisconnectedAsync when OnConnectedAsync fails, so the connection is removed here.
+                // A failure of that cleanup must not hide the original error.
+                try
+                {
+                    await _connectionManager.RemoveAsync(domain, connectionId);
+                }
+                catch (Exception)
+                {
+                }
+                throw;
+            }
         }
 
         public override async Task OnDisconnectedAsync(Exception exception)
