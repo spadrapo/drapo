@@ -51,7 +51,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
             string connectionId = this.GetConnectionId();
             string domain = this.GetDomain() ?? string.Empty;
             string containerId = GetContainerId();
-            _connectionManager.Create(domain, connectionId, containerId);
+            await _connectionManager.CreateAsync(domain, connectionId, containerId);
             await Groups.AddToGroupAsync(connectionId, domain);
             await base.OnConnectedAsync();
         }
@@ -60,7 +60,7 @@ namespace Sysphera.Middleware.Drapo.Pipe
         {
             string connectionId = this.GetConnectionId();
             string domain = this.GetDomain() ?? string.Empty;
-            _connectionManager.Remove(domain, connectionId);
+            await _connectionManager.RemoveAsync(domain, connectionId);
             await Groups.RemoveFromGroupAsync(connectionId, domain);
             await base.OnDisconnectedAsync(exception);
         }
