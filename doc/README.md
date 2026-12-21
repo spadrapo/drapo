@@ -28,7 +28,7 @@ here go deeper into architecture, development workflow, and specific features.
 - **[indexeddb-cache.md](indexeddb-cache.md)** — using IndexedDB instead of
   LocalStorage for client caching.
 - **[redis-backplane.md](redis-backplane.md)** — how pipe connections are kept in
-  Redis with a backplane, and the migration from the earlier key layout.
+  Redis with a backplane, and how to upgrade from the earlier key layout.
 
 ## Where things live
 

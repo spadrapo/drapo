@@ -15,12 +15,12 @@ keeps them in memory.
 | Operation | Redis commands |
 |-----------|----------------|
 | `Create` | `SADD` + `HSET` |
-| `Remove` | `HDEL` (when it misses: `GET` of the legacy key, then a script that deletes it only if unchanged) |
-| `Get` | `HGET` (falls back to `GET` of the legacy key) |
-| `Identify` | `HGET`, then a one-key Lua script that runs `HSET` only if the field still exists (no `WATCH`, cluster safe); when the connection is not in the hash, a script that replaces the legacy key only if unchanged |
+| `Remove` | `HDEL` |
+| `Get` | `HGET` |
+| `Identify` | `HGET`, then a one-key Lua script that runs `HSET` only if the field still exists (no `WATCH`, cluster safe) |
 | `GetAll` | `HVALS` |
 | `Count` | `HLEN` |
-| `Check` | `SMEMBERS`, then per domain `HGETALL` + `HDEL` of the connections whose container no longer has a pub/sub subscription |
+| `Check` | `SMEMBERS`, then per domain `HGETALL` + `HDEL` of the connections whose container no longer has a pub/sub subscription; it also runs once in the background at startup (`DrapoConnectionManagerRedis.Initialization`), and a failure there is only traced |
 
 Nothing on the connection path scans the keyspace, and a domain never sees the
 connections of another domain that starts with the same text (`acme` and `acme2`).
@@ -31,28 +31,27 @@ Every operation has an async version (`CreateAsync`, `GetAllAsync`, …) on
 members have default implementations that call the sync ones, so a custom
 `IDrapoConnectionManager` written before them still compiles and works.
 
-## Migration from the earlier layout
+## Upgrading from the earlier layout
 
 Versions before [#731](https://github.com/spadrapo/drapo/issues/731) kept one string key
 per connection (`drapo_connection_<domain>_<connectionId>`) and found them with `SCAN`.
-For one release an upgraded container still **reads** those keys (by key, never by scan),
-but never writes them. During a rolling deploy:
+This version neither reads nor deletes those keys, so it never scans the keyspace, not even
+at startup.
 
-- An upgraded container finds a connection held by an older container: `Get` falls back
-  to a single `GET` of the old key, `Identify` updates it in place, and `Remove` deletes
-  it, both with one-key scripts that act only if the key still holds the record read. A legacy record is used only if it names the requested domain and
-  connection id (the old key joins them with `_`, so it is ambiguous).
-- At startup it scans `drapo_connection_*` **once** (never on the connection path) and
-  deletes the keys whose container is no longer subscribed. Keys of live containers are
-  left in place. This cleanup and the first `Check` run in the background
-  (`DrapoConnectionManagerRedis.Initialization`); a failure is only traced.
-- `GetAll` and `Count` read only the hashes, so on an upgraded container connections held
-  by older containers are not listed.
-- An **older** container does not find connections made on an upgraded one: for those
-  clients, requests handled by an older container cannot `Send` to `Me`/`Others`/`Everyone`
-  or `Identify`. This is accepted: it lasts only while older containers run, and their
-  clients reconnect to upgraded containers when they stop.
-- Old keys left by the last older container are deleted at the next start of an upgraded
-  container.
+- **Upgrade every container together.** An upgraded container does not see connections made
+  on an older one, and an older one does not see those made on an upgraded one, so during a
+  rolling deploy `Send` to `Me`/`Others`/`Everyone` and `Identify` can miss clients. Clients
+  reconnect on their own when their container stops.
+- **Delete the old keys once** after every container runs the new version (they have no
+  expiry, so they stay otherwise). `UNLINK` frees them in the background:
 
-The legacy handling will be removed in a later release.
+  ```bash
+  redis-cli --scan --pattern 'drapo_connection_*' | xargs -r -n 500 redis-cli unlink
+  ```
+
+  On a cluster, run it once per primary and delete one key per command, because keys of
+  different slots cannot go in one `UNLINK`:
+
+  ```bash
+  redis-cli -h <primary> --scan --pattern 'drapo_connection_*' | xargs -r -n 1 redis-cli -c -h <primary> unlink
+  ```
