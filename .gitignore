@@ -252,3 +252,6 @@ package-lock.json
 
 #javascript source maps
 *.js.map
+
+# Redis snapshot written by a local test server
+dump.rdb

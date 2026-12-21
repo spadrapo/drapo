@@ -15,9 +15,9 @@ keeps them in memory.
 | Operation | Redis commands |
 |-----------|----------------|
 | `Create` | `HSET` + `SADD` |
-| `Remove` | `HDEL` |
-| `Get` | `HGET` |
-| `Identify` | `HGET`, then `HSET` in a transaction that requires the field to still exist |
+| `Remove` | `HDEL` (+ `DEL` of the legacy key) |
+| `Get` | `HGET` (falls back to `GET` of the legacy key) |
+| `Identify` | `HGET`, then a one-key Lua script that runs `HSET` only if the field still exists (no `WATCH`, cluster safe); for a legacy connection, `SET … XX` on its key |
 | `GetAll` | `HVALS` |
 | `Count` | `HLEN` |
 | `Check` | `SMEMBERS`, then per domain `HGETALL` + `HDEL` of the connections whose container no longer has a pub/sub subscription |
@@ -35,15 +35,20 @@ members have default implementations that call the sync ones, so a custom
 
 Versions before [#731](https://github.com/spadrapo/drapo/issues/731) kept one string key
 per connection (`drapo_connection_<domain>_<connectionId>`) and found them with `SCAN`.
-For one release the Redis manager still handles those keys:
+For one release the Redis manager still handles those keys, without moving them, because
+containers still on the older version read and write them during a rolling deploy:
 
-- At startup it scans `drapo_connection_*` **once**, moves the connections of containers
-  that are still subscribed into the per-domain hashes, and deletes the old keys.
-- During a rolling deploy, containers still on the old version keep writing old keys:
-  `Get` falls back to a single `GET` of the old key, `Identify` moves it into the hash,
-  and `Remove` deletes it.
+- At startup it scans `drapo_connection_*` **once** (never on the connection path) and
+  deletes the keys whose container is no longer subscribed. This cleanup and the first
+  `Check` run in the background (`DrapoConnectionManagerRedis.Initialization`), so
+  resolving the manager never waits for them, and a failure is only traced. Keys of live containers are
+  left in place.
+- `Get` falls back to a single `GET` of the old key, `Identify` updates the old key in
+  place (`SET … XX`), and `Remove` deletes it too.
 - `GetAll` and `Count` read only the hashes, so connections held by old containers are
   not listed until those clients reconnect to an upgraded container (which happens when
   the old container stops). Broadcasts through SignalR groups are not affected.
+- Old keys left by the last old container are deleted at the next start of an upgraded
+  container.
 
 The legacy handling will be removed in a later release.

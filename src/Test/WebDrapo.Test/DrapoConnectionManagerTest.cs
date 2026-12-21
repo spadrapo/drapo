@@ -73,7 +73,10 @@ namespace WebDrapo.Test
             GetDatabase();
             DrapoMiddlewareOptions options = new DrapoMiddlewareOptions();
             options.BackplaneRedis = GetRedisConfiguration();
-            return (new DrapoConnectionManagerRedis(options));
+            DrapoConnectionManagerRedis manager = new DrapoConnectionManagerRedis(options);
+            // The startup cleanup runs in the background; wait for it so it does not race the test.
+            Assert.That(manager.Initialization.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            return (manager);
         }
 
         private string CreateDomain(string name)
@@ -179,6 +182,56 @@ namespace WebDrapo.Test
         }
 
         [TestCase]
+        public async Task RedisSyncTest()
+        {
+            // The sync members use the sync Redis API; they must behave like the async ones.
+            DrapoConnectionManagerRedis manager = CreateRedisManager();
+            IDatabase database = GetDatabase();
+            string domain = CreateDomain("acme");
+            string containerGone = "container-gone-" + Guid.NewGuid().ToString("N");
+            manager.Create(domain, "connection1", null);
+            manager.Create(domain, "connection2", containerGone);
+            manager.Create(domain + "2", "connection3", null);
+            Assert.That(manager.Get(domain, "connection1").ConnectionId, Is.EqualTo("connection1"));
+            Assert.That(manager.Count(domain), Is.EqualTo(2));
+            Assert.That(manager.GetAll(domain).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1", "connection2" }));
+            Assert.That(manager.Identify(domain, "connection1", 9), Is.True);
+            Assert.That((await manager.GetAsync(domain, "connection1")).Identity, Is.EqualTo(9));
+            Assert.That(manager.Check(), Is.True);
+            Assert.That(manager.GetAll(domain).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1" }));
+            Assert.That(manager.Remove(domain, "connection1"), Is.True);
+            Assert.That(manager.Get(domain, "connection1"), Is.Null);
+            Assert.That(manager.Identify(domain, "connection1", 10), Is.False);
+            Assert.That(manager.Count(domain), Is.EqualTo(0));
+            // Legacy key of a container on the older version.
+            await database.StringSetAsync($"drapo_connection_{domain}_connection4", JsonConvert.SerializeObject(new DrapoConnection("connection4", domain, null)));
+            Assert.That(manager.Get(domain, "connection4").ConnectionId, Is.EqualTo("connection4"));
+            Assert.That(manager.Identify(domain, "connection4", 11), Is.True);
+            Assert.That(JsonConvert.DeserializeObject<DrapoConnection>(await database.StringGetAsync($"drapo_connection_{domain}_connection4")).Identity, Is.EqualTo(11));
+            Assert.That(manager.Remove(domain, "connection4"), Is.True);
+            Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection4"), Is.False);
+        }
+
+        [TestCase]
+        public async Task RedisIdentifyConcurrentTest()
+        {
+            DrapoConnectionManagerRedis manager = CreateRedisManager();
+            // A second manager has its own Redis connection, like another container.
+            DrapoConnectionManagerRedis managerOther = CreateRedisManager();
+            string domain = CreateDomain("acme");
+            await manager.CreateAsync(domain, "connection0", null);
+            // Other connections of the same domain change while it is identified; the identify still lands.
+            List<Task> tasks = new List<Task>();
+            for (int i = 1; i <= 200; i++)
+            {
+                tasks.Add(managerOther.CreateAsync(domain, "connection" + i, null));
+                tasks.Add(manager.IdentifyAsync(domain, "connection0", i).ContinueWith(t => Assert.That(t.Result, Is.True)));
+            }
+            await Task.WhenAll(tasks);
+            Assert.That(await manager.CountAsync(domain), Is.EqualTo(201));
+        }
+
+        [TestCase]
         public async Task RedisConnectionPathDoesNotScanTest()
         {
             DrapoConnectionManagerRedis manager = CreateRedisManager();
@@ -214,6 +267,10 @@ namespace WebDrapo.Test
                 Assert.That(await manager.CheckAsync(), Is.True);
                 Assert.That((await manager.GetAllAsync(domain)).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1", "connection3" }));
                 Assert.That(manager.Check(), Is.False);
+                // A connection of this container is kept even without a subscription that names it.
+                await manager.CreateAsync(domain, "connection4", Environment.MachineName);
+                Assert.That(await manager.CheckAsync(), Is.False);
+                Assert.That(await manager.GetAsync(domain, "connection4"), Is.Not.Null);
             }
             finally
             {
@@ -233,19 +290,26 @@ namespace WebDrapo.Test
             await subscriber.SubscribeAsync(channel, (c, v) => { });
             try
             {
-                // Keys written by versions before #731 are moved into the hash at startup, or dropped when their container is gone.
+                // Keys written by versions before #731: at startup those of a gone container are dropped, those of a live one are kept,
+                // because a container still on the older version reads them during a rolling deploy.
                 await database.StringSetAsync($"drapo_connection_{domain}_connection1", JsonConvert.SerializeObject(new DrapoConnection("connection1", domain, containerAlive)));
                 await database.StringSetAsync($"drapo_connection_{domain}_connection2", JsonConvert.SerializeObject(new DrapoConnection("connection2", domain, containerGone)));
                 DrapoConnectionManagerRedis manager = CreateRedisManager();
-                Assert.That((await manager.GetAllAsync(domain)).Select(c => c.ConnectionId), Is.EquivalentTo(new[] { "connection1" }));
-                Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.False);
+                Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.True);
                 Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection2"), Is.False);
-                // A key written by a container still running a version before #731 is found by Get, and Identify moves it into the hash.
-                await database.StringSetAsync($"drapo_connection_{domain}_connection3", JsonConvert.SerializeObject(new DrapoConnection("connection3", domain, containerAlive)));
-                Assert.That((await manager.GetAsync(domain, "connection3")).ConnectionId, Is.EqualTo("connection3"));
-                Assert.That(await manager.IdentifyAsync(domain, "connection3", 5), Is.True);
-                Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection3"), Is.False);
-                Assert.That((await manager.GetAllAsync(domain)).Single(c => c.ConnectionId == "connection3").Identity, Is.EqualTo(5));
+                Assert.That(await manager.CountAsync(domain), Is.EqualTo(0));
+                // Get finds a legacy connection by key, and Identify updates it where the older container reads it.
+                Assert.That((await manager.GetAsync(domain, "connection1")).ConnectionId, Is.EqualTo("connection1"));
+                Assert.That(await manager.IdentifyAsync(domain, "connection1", 5), Is.True);
+                DrapoConnection legacy = JsonConvert.DeserializeObject<DrapoConnection>(await database.StringGetAsync($"drapo_connection_{domain}_connection1"));
+                Assert.That(legacy.Identity, Is.EqualTo(5));
+                Assert.That((await manager.GetAsync(domain, "connection1")).Identity, Is.EqualTo(5));
+                Assert.That(await manager.CountAsync(domain), Is.EqualTo(0));
+                // Identify does not bring back a legacy connection that is gone.
+                Assert.That(await manager.IdentifyAsync(domain, "connection2", 6), Is.False);
+                Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection2"), Is.False);
+                Assert.That(await manager.RemoveAsync(domain, "connection1"), Is.True);
+                Assert.That(await database.KeyExistsAsync($"drapo_connection_{domain}_connection1"), Is.False);
                 // Remove deletes a legacy key too.
                 await database.StringSetAsync($"drapo_connection_{domain}_connection4", JsonConvert.SerializeObject(new DrapoConnection("connection4", domain, containerAlive)));
                 Assert.That(await manager.RemoveAsync(domain, "connection4"), Is.True);

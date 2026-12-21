@@ -2,6 +2,7 @@
 using StackExchange.Redis;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -20,16 +21,38 @@ namespace Sysphera.Middleware.Drapo.Pipe
     {
         private const string ConnectionsKeyPrefix = "drapo_connections:";
         private const string DomainsKey = "drapo_connections_domains";
-        // Layout before #731: one string key per connection, found with SCAN. Read only to migrate it; remove in a later release.
+        // Layout before #731: one string key per connection, found with SCAN. Containers still on an older version keep
+        // reading and writing it during a rolling deploy, so it is still read here; remove it in a later release.
         private const string LegacyConnectionKeyPrefix = "drapo_connection_";
+        // Updates a field only while it exists. One key, so it works on a cluster, and atomic without WATCH,
+        // so changes to other connections of the domain never make an identify fail.
+        private const string HashSetIfExistsScript = "if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then redis.call('HSET', KEYS[1], ARGV[1], ARGV[2]) return 1 end return 0";
 
         private readonly ConnectionMultiplexer _connection = null;
+
+        /// <summary>
+        /// The startup cleanup (legacy keys of gone containers, then Check). It runs in the background so that resolving the
+        /// manager never waits for it, and a failure is traced instead of failing the manager: it is only cleanup.
+        /// </summary>
+        public Task Initialization { get; }
 
         public DrapoConnectionManagerRedis(DrapoMiddlewareOptions options)
         {
             _connection = ConnectionMultiplexer.Connect(options.BackplaneRedis);
-            this.MigrateLegacyConnectionsAsync().GetAwaiter().GetResult();
-            this.CheckAsync().GetAwaiter().GetResult();
+            this.Initialization = Task.Run(this.InitializeAsync);
+        }
+
+        private async Task InitializeAsync()
+        {
+            try
+            {
+                await this.RemoveLegacyConnectionsAsync();
+                await this.CheckAsync();
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceWarning($"Drapo: the startup cleanup of the Redis pipe connections failed: {exception.Message}");
+            }
         }
 
         private static RedisKey CreateDomainKey(string domain)
@@ -43,39 +66,78 @@ namespace Sysphera.Middleware.Drapo.Pipe
         }
 
         #region Sync
+        // The sync members use the sync Redis API, which is completed by the multiplexer itself and needs no thread-pool
+        // thread, so they never block one thread while waiting for another.
         public void Create(string domain, string connectionId, string containerId)
         {
-            this.CreateAsync(domain, connectionId, containerId).GetAwaiter().GetResult();
+            IDatabase database = _connection.GetDatabase();
+            DrapoConnection connection = new DrapoConnection(connectionId, domain, containerId);
+            database.SetAdd(DomainsKey, domain ?? string.Empty);
+            database.HashSet(CreateDomainKey(domain), connectionId, Serialize(connection));
         }
 
         public bool Remove(string domain, string connectionId)
         {
-            return (this.RemoveAsync(domain, connectionId).GetAwaiter().GetResult());
+            IDatabase database = _connection.GetDatabase();
+            bool removed = database.HashDelete(CreateDomainKey(domain), connectionId);
+            bool removedLegacy = database.KeyDelete(CreateLegacyConnectionKey(domain, connectionId));
+            return (removed || removedLegacy);
         }
 
         public long Count(string domain)
         {
-            return (this.CountAsync(domain).GetAwaiter().GetResult());
+            IDatabase database = _connection.GetDatabase();
+            return (database.HashLength(CreateDomainKey(domain)));
         }
 
         public DrapoConnection Get(string domain, string connectionId)
         {
-            return (this.GetAsync(domain, connectionId).GetAwaiter().GetResult());
+            IDatabase database = _connection.GetDatabase();
+            RedisValue data = database.HashGet(CreateDomainKey(domain), connectionId);
+            if (data.IsNull)
+                data = database.StringGet(CreateLegacyConnectionKey(domain, connectionId));
+            return (Deserialize(data));
         }
 
         public bool Identify(string domain, string connectionId, long identity)
         {
-            return (this.IdentifyAsync(domain, connectionId, identity).GetAwaiter().GetResult());
+            DrapoConnection connection = this.Get(domain, connectionId);
+            if (connection == null)
+                return (false);
+            connection.Identity = identity;
+            IDatabase database = _connection.GetDatabase();
+            string data = Serialize(connection);
+            RedisResult updated = database.ScriptEvaluate(HashSetIfExistsScript, new RedisKey[] { CreateDomainKey(domain) }, new RedisValue[] { connectionId, data });
+            if ((long)updated == 1)
+                return (true);
+            return (database.StringSet(CreateLegacyConnectionKey(domain, connectionId), data, null, When.Exists));
         }
 
         public List<DrapoConnection> GetAll(string domain)
         {
-            return (this.GetAllAsync(domain).GetAwaiter().GetResult());
+            IDatabase database = _connection.GetDatabase();
+            return (ToConnections(database.HashValues(CreateDomainKey(domain))));
         }
 
         public bool Check()
         {
-            return (this.CheckAsync().GetAwaiter().GetResult());
+            bool updated = false;
+            Dictionary<string, bool> containers = new Dictionary<string, bool>();
+            IDatabase database = _connection.GetDatabase();
+            foreach (RedisValue domain in database.SetMembers(DomainsKey))
+            {
+                RedisKey domainKey = CreateDomainKey(domain);
+                List<RedisValue> stale = new List<RedisValue>();
+                foreach (HashEntry entry in database.HashGetAll(domainKey))
+                {
+                    DrapoConnection connection = Deserialize(entry.Value);
+                    if ((connection == null) || (!this.IsContainerConnected(connection.ContainerId, containers)))
+                        stale.Add(entry.Name);
+                }
+                if ((stale.Count > 0) && (database.HashDelete(domainKey, stale.ToArray()) > 0))
+                    updated = true;
+            }
+            return (updated);
         }
         #endregion
 
@@ -84,9 +146,9 @@ namespace Sysphera.Middleware.Drapo.Pipe
         {
             IDatabase database = _connection.GetDatabase();
             DrapoConnection connection = new DrapoConnection(connectionId, domain, containerId);
-            Task set = database.HashSetAsync(CreateDomainKey(domain), connectionId, Serialize(connection));
-            Task add = database.SetAddAsync(DomainsKey, domain ?? string.Empty);
-            await Task.WhenAll(set, add);
+            // The domain is indexed first, so a failure never leaves a connection that Check cannot find.
+            await database.SetAddAsync(DomainsKey, domain ?? string.Empty);
+            await database.HashSetAsync(CreateDomainKey(domain), connectionId, Serialize(connection));
         }
 
         public async Task<bool> RemoveAsync(string domain, string connectionId)
@@ -120,34 +182,19 @@ namespace Sysphera.Middleware.Drapo.Pipe
                 return (false);
             connection.Identity = identity;
             IDatabase database = _connection.GetDatabase();
-            RedisKey domainKey = CreateDomainKey(domain);
-            RedisKey legacyKey = CreateLegacyConnectionKey(domain, connectionId);
+            string data = Serialize(connection);
             // Write only while the connection is still known, so an identify that races a disconnect does not bring it back.
-            ITransaction transaction = database.CreateTransaction();
-            transaction.AddCondition(Condition.HashExists(domainKey, connectionId));
-            _ = transaction.HashSetAsync(domainKey, connectionId, Serialize(connection));
-            if (await transaction.ExecuteAsync())
+            RedisResult updated = await database.ScriptEvaluateAsync(HashSetIfExistsScript, new RedisKey[] { CreateDomainKey(domain) }, new RedisValue[] { connectionId, data });
+            if ((long)updated == 1)
                 return (true);
-            ITransaction transactionLegacy = database.CreateTransaction();
-            transactionLegacy.AddCondition(Condition.KeyExists(legacyKey));
-            _ = transactionLegacy.HashSetAsync(domainKey, connectionId, Serialize(connection));
-            _ = transactionLegacy.SetAddAsync(DomainsKey, domain ?? string.Empty);
-            _ = transactionLegacy.KeyDeleteAsync(legacyKey);
-            return (await transactionLegacy.ExecuteAsync());
+            // A connection of a container on an older version: update it where that container reads it (SET XX, one key).
+            return (await database.StringSetAsync(CreateLegacyConnectionKey(domain, connectionId), data, null, When.Exists));
         }
 
         public async Task<List<DrapoConnection>> GetAllAsync(string domain)
         {
             IDatabase database = _connection.GetDatabase();
-            RedisValue[] values = await database.HashValuesAsync(CreateDomainKey(domain));
-            List<DrapoConnection> connections = new List<DrapoConnection>(values.Length);
-            foreach (RedisValue value in values)
-            {
-                DrapoConnection connection = Deserialize(value);
-                if (connection != null)
-                    connections.Add(connection);
-            }
-            return (connections);
+            return (ToConnections(await database.HashValuesAsync(CreateDomainKey(domain))));
         }
 
         public async Task<bool> CheckAsync()
@@ -173,11 +220,12 @@ namespace Sysphera.Middleware.Drapo.Pipe
         #endregion
 
         /// <summary>
-        /// Moves the connections kept by versions before #731 (one string key per connection) into the per-domain hashes,
-        /// and drops those of containers that are gone. It scans the keyspace once, at startup, and never on the connection path.
-        /// Remove it, with the legacy reads in GetAsync, IdentifyAsync and RemoveAsync, in a later release.
+        /// Deletes the connections kept by versions before #731 (one string key per connection) whose container is gone.
+        /// Those of live containers are left alone: a container still on the older version reads and removes them,
+        /// and GetAsync, IdentifyAsync and RemoveAsync here find them by key. It scans the keyspace once, at startup,
+        /// and never on the connection path. Remove it, with the legacy reads, in a later release.
         /// </summary>
-        private async Task MigrateLegacyConnectionsAsync()
+        private async Task RemoveLegacyConnectionsAsync()
         {
             Dictionary<string, bool> containers = new Dictionary<string, bool>();
             IDatabase database = _connection.GetDatabase();
@@ -188,22 +236,54 @@ namespace Sysphera.Middleware.Drapo.Pipe
                     continue;
                 foreach (RedisKey key in server.Keys(database.Database, LegacyConnectionKeyPrefix + "*"))
                 {
-                    RedisValue data = await database.StringGetAsync(key);
-                    DrapoConnection connection = Deserialize(data);
-                    if ((connection != null) && (connection.ConnectionId != null) && (await this.IsContainerConnectedAsync(connection.ContainerId, containers)))
-                    {
-                        await database.HashSetAsync(CreateDomainKey(connection.Domain), connection.ConnectionId, data);
-                        await database.SetAddAsync(DomainsKey, connection.Domain ?? string.Empty);
-                    }
+                    DrapoConnection connection = Deserialize(await database.StringGetAsync(key));
+                    if ((connection != null) && (await this.IsContainerConnectedAsync(connection.ContainerId, containers)))
+                        continue;
                     await database.KeyDeleteAsync(key);
                 }
             }
         }
 
+        private bool IsContainerConnected(string containerId, Dictionary<string, bool> containers)
+        {
+            // A connection without a container cannot be checked, so it is kept. This container is alive by definition,
+            // even before the SignalR backplane subscription it is checked by is visible (the startup Check runs in the background).
+            if ((string.IsNullOrEmpty(containerId)) || (containerId == Environment.MachineName))
+                return (true);
+            if (containers.TryGetValue(containerId, out bool connected))
+                return (connected);
+            connected = false;
+            foreach (System.Net.EndPoint endPoint in _connection.GetEndPoints())
+            {
+                IServer server = _connection.GetServer(endPoint);
+                RedisChannel[] channels = server.SubscriptionChannels("*" + containerId + "*");
+                if ((channels != null) && (channels.Length > 0))
+                {
+                    connected = true;
+                    break;
+                }
+            }
+            containers[containerId] = connected;
+            return (connected);
+        }
+
+        private static List<DrapoConnection> ToConnections(RedisValue[] values)
+        {
+            List<DrapoConnection> connections = new List<DrapoConnection>(values.Length);
+            foreach (RedisValue value in values)
+            {
+                DrapoConnection connection = Deserialize(value);
+                if (connection != null)
+                    connections.Add(connection);
+            }
+            return (connections);
+        }
+
         private async Task<bool> IsContainerConnectedAsync(string containerId, Dictionary<string, bool> containers)
         {
-            // A connection without a container cannot be checked, so it is kept.
-            if (string.IsNullOrEmpty(containerId))
+            // A connection without a container cannot be checked, so it is kept. This container is alive by definition,
+            // even before the SignalR backplane subscription it is checked by is visible (the startup Check runs in the background).
+            if ((string.IsNullOrEmpty(containerId)) || (containerId == Environment.MachineName))
                 return (true);
             if (containers.TryGetValue(containerId, out bool connected))
                 return (connected);
