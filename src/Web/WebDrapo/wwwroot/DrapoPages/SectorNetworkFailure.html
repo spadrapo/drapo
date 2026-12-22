@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <script src="/drapo.js"></script>
+    <title>Sector Network Failure</title>
+</head>
+<body>
+    <span>Sector Network Failure</span>
+    <div d-dataKey="items" d-dataUrlGet="/Data/Index"></div>
+    <br />
+    <span>Sector:</span>
+    <div d-sector="content" d-sector-url="/Data/GetDataAbort"></div>
+    <br />
+    <span>Items:</span>
+    <ul>
+        <li d-for="item in items">{{item.Key}}</li>
+    </ul>
+</body>
+</html>

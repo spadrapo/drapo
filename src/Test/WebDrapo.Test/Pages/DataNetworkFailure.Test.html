@@ -1,0 +1,30 @@
+﻿<!DOCTYPE html><html><head>
+    <script src="/drapo.js"></script>
+    <title>Data Network Failure</title>
+</head>
+<body>
+    <span>Data Network Failure</span>
+    <div d-datakey="objects" d-dataurlget="/Data/GetDataAbort"></div>
+    <div d-datakey="file" d-datatype="file" d-dataurlget="/Data/GetDataAbort?type=file"></div>
+    <div d-datakey="errors" d-datatype="array"></div>
+    <div d-datakey="items" d-dataurlget="/Data/Index"></div>
+    <br>
+    <span>Objects:</span>
+    <ul>
+        <li d-for="object in objects" style="display: none;">{{object.Key}}</li>
+    </ul>
+    <br>
+    <span>File: </span><span d-model="{{file.length}}">0</span>
+    <br>
+    <span>Errors:</span>
+    <ul>
+        <li d-for="error in errors" style="display: none;">{{error.Type}} - {{error.Message}}</li>
+    <li>DataRequestNetwork - Network failure requesting data for :/Data/GetDataAbort</li><li>DataRequestNetwork - Network failure requesting data for :/Data/GetDataAbort?type=file</li></ul>
+    <br>
+    <span>Items:</span>
+    <ul style="">
+        <li d-for="item in items" style="display: none;">{{item.Key}}</li>
+    <li>K0</li><li>K1</li><li>K2</li><li>K3</li><li>K4</li></ul>
+
+
+</body></html>
